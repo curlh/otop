@@ -1,0 +1,17 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "otop",
+  "name": "otop",
+  "version": "0.1.0",
+  "description": "Performance monitor in the style of btop: CPU, memory, network and GPU of this machine, and the CPU and memory of each Orca workspace, chat and terminal.",
+  "engines": { "orca": ">=1.4.321" },
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "panels": [
+      { "id": "otop", "title": "otop", "icon": "activity", "entry": "panel/index.html", "ui": "html" }
+    ]
+  },
+  "capabilities": []
+}
