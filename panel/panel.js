@@ -2,12 +2,13 @@ import { Screen, width, clip } from './screen.js'
 
 const canvas = document.getElementById('screen')
 const screen = new Screen(canvas)
-const SORTS = ['cpu', 'memory', 'name']
+const SORTS = ['cpu', 'memory', 'name', 'pid'] // the tree has no pid
 let data = null
-let sort = 0
-let selected = 0
-let top = 0
-let view = { y: 0, rows: 0, list: [] }
+// What the process list shows, and the page of it that the worker answered with.
+let at = { tree: false, sort: 'cpu', top: 0, index: -1, id: null }
+let page = null
+let asked = 0
+let view = { y: 0, rows: 0 }
 
 const size = (n) => {
   let i = 0
@@ -135,41 +136,59 @@ function drawGpu(y) {
 
 function drawProcesses(y, h) {
   const { cols, fg, dim } = screen
-  const key = SORTS[sort]
-  const order = (a, b) => (key === 'name' ? a.name.localeCompare(b.name) : (b[key] ?? -1) - (a[key] ?? -1))
-  const list = []
-  for (const group of [...data.groups].sort(order)) {
-    list.push({ row: group, lead: '' })
-    const children = [...group.children].sort(order)
-    children.forEach((row, i) => list.push({ row, lead: i < children.length - 1 ? '├─ ' : '└─ ' }))
+  const { tree } = page
+  const key = page.sort === 'name' && !tree ? 'program' : page.sort
+  box(y, h, 'proc_box', 'proc', `← ${key} →`, ['↑ select ↓', `${page.index + 1}/${page.total}`])
+  if (page.both) {
+    screen.clear(TREE - 1, y, 6)
+    screen.put(TREE - 1, y, '┐    ┌', screen.color('proc_box'))
+    screen.put(TREE, y, 'tre', tree ? screen.title : dim)
+    screen.put(TREE + 3, y, 'e', screen.color('key'))
   }
-  const rows = h - 3
-  selected = Math.max(0, Math.min(selected, list.length - 1))
-  top = Math.max(0, Math.min(top, list.length - rows))
-  view = { y: y + 2, rows, list }
-  box(y, h, 'proc_box', 'proc', `← ${key} →`, ['↑ select ↓', `${selected + 1}/${list.length}`])
   const spark = cols >= 40 ? 6 : 0
-  const nameWidth = cols - 4 - 13 - spark
-  screen.put(2, y + 1, 'Name', screen.title)
+  const left = tree ? 2 : NAME
+  const nameWidth = cols - 2 - left - 13 - spark
+  if (!tree) screen.put(2, y + 1, 'Pid'.padStart(NAME - 3), screen.title)
+  screen.put(left, y + 1, tree ? 'Name' : 'Program', screen.title)
   screen.put(cols - 13, y + 1, ' Cpu%', screen.title)
   screen.put(cols - 7, y + 1, '  Mem', screen.title)
-  list.slice(top, top + rows).forEach(({ row, lead }, i) => {
+  page.list.slice(0, h - 3).forEach((row, i) => {
     const line = y + 2 + i
-    if (top + i === selected) screen.fill(1, line, cols - 2, screen.selected)
-    screen.put(2, line, lead, screen.faint)
-    screen.put(2 + width(lead), line, clip(row.name, nameWidth - width(lead)), lead ? fg : screen.title)
-    if (spark) graph(cols - 13 - spark, line, 5, 1, row.spark, Math.max(100, ...row.spark), 'process')
-    screen.put(cols - 13, line, percent(row.cpu).padStart(5), row.cpu > 0.05 ? screen.at('process', Math.min(100, row.cpu)) : dim)
+    const lead = row.lead ?? ''
+    if (page.top + i === page.index) screen.fill(1, line, cols - 2, screen.selected)
+    if (!tree) screen.put(2, line, String(row.id).padStart(NAME - 3), dim)
+    screen.put(left, line, lead, screen.faint)
+    const name = clip(row.name, nameWidth - width(lead))
+    screen.put(left + width(lead), line, name, lead ? fg : screen.title)
+    const room = nameWidth - width(name) - 1
+    if (row.label && room > 3) screen.put(left + width(name) + 1, line, clip(row.label, room), dim)
+    if (spark) {
+      // As in btop: a faint baseline, and one dot for anything from 0.1 to 5 percent.
+      screen.put(cols - 13 - spark, line, '⣀⣀⣀⣀⣀', screen.faint)
+      graph(cols - 13 - spark, line, 5, 1, row.spark.map((v) => (v < 0.05 ? null : Math.max(5, v))), 100, 'process')
+    }
+    screen.put(cols - 13, line, percent(row.cpu).padStart(5), row.cpu >= 0.05 ? screen.at('process', row.cpu) : dim)
     screen.put(cols - 7, line, size(row.memory).padStart(5), lead ? dim : fg)
   })
 }
+const TREE = 10 // column of the word in the border, as wide as btop's
+const NAME = 10 // column of the program, after a pid of up to 7 digits
 
-function draw() {
-  if (!data) return
+/** Rows of the CPU box and of the whole screen; the process list gets what the others leave. */
+function layout() {
+  screen.measure()
   const fixed = 6 + 8 + (data.gpus.length ? data.gpus.length * 2 + 2 : 0)
   // Core bars are two lines high and at least 5 px wide, which is 1.3 per column.
-  const cpu = 7 + 2 * Math.ceil(data.cores.length / (1.3 * (Screen.columns(canvas) - 4)))
-  screen.begin(cpu + fixed + 12)
+  const cpu = 7 + 2 * Math.ceil(data.cores.length / (1.3 * (screen.cols - 4)))
+  screen.rows = Math.max(cpu + fixed + 12, Math.floor(innerHeight / screen.ch))
+  view = { y: cpu + fixed + 2, rows: screen.rows - cpu - fixed - 3 }
+  return cpu
+}
+
+function draw() {
+  if (!page) return
+  const cpu = layout()
+  screen.begin()
   let y = drawCpu(0, cpu)
   y = drawMemory(y)
   y = drawNet(y)
@@ -177,47 +196,69 @@ function draw() {
   drawProcesses(y, screen.rows - y)
 }
 
-function select(index) {
-  selected = Math.max(0, Math.min(index, view.list.length - 1))
-  top = Math.max(selected - view.rows + 1, Math.min(top, selected))
+/** Fetches the rows in view, after a sample or a change of `at`, and draws. */
+async function show(change) {
+  if (!data) return
+  Object.assign(at, change)
+  layout()
+  const turn = (asked += 1)
+  const answer = await orca.plugin.request('rows', { ...at, rows: view.rows })
+  if (turn !== asked) return // a later key press has already asked again
+  page = answer
+  at = { tree: page.tree, sort: page.sort, top: page.top, index: page.index, id: page.id }
   draw()
 }
 
+const clamp = (n, max) => Math.max(0, Math.min(n, max))
+const select = (index) => show({ index, id: null })
+const scroll = (n) => show({ top: clamp(at.top + n, page.total - view.rows) })
+// As in btop, the view moves while nothing is selected.
+const move = (n) => (at.index < 0 ? scroll(n) : select(clamp(at.index + n, page.total - 1)))
+const resort = (step) => {
+  const sorts = at.tree ? SORTS.slice(0, 3) : SORTS
+  return show({ sort: sorts[(sorts.indexOf(at.sort) + step + sorts.length) % sorts.length] })
+}
+const toggle = () => page.both && show({ tree: !at.tree, sort: at.sort === 'pid' ? 'cpu' : at.sort, top: 0, index: -1, id: null })
+
 const KEYS = {
-  ArrowUp: () => select(selected - 1),
-  ArrowDown: () => select(selected + 1),
-  PageUp: () => select(selected - view.rows),
-  PageDown: () => select(selected + view.rows),
-  Home: () => select(0),
-  End: () => select(view.list.length - 1),
-  ArrowLeft: () => { sort = (sort + 2) % 3; draw() },
-  ArrowRight: () => { sort = (sort + 1) % 3; draw() }
+  ArrowUp: () => at.index >= 0 && select(at.index - 1),
+  ArrowDown: () => (at.index < 0 ? select(at.top) : move(1)),
+  PageUp: () => move(-view.rows),
+  PageDown: () => move(view.rows),
+  Home: () => move(-page.total),
+  End: () => move(page.total),
+  ArrowLeft: () => resort(-1),
+  ArrowRight: () => resort(1),
+  e: toggle
 }
 addEventListener('keydown', (event) => {
-  if (!KEYS[event.key]) return
+  if (!page || !KEYS[event.key] || event.ctrlKey || event.metaKey || event.altKey) return
   event.preventDefault()
   KEYS[event.key]()
 })
 const rowAt = (event) => {
   const line = Math.floor(event.offsetY / screen.ch) - view.y
-  return line >= 0 && line < view.rows ? top + line : -1
+  return line >= 0 && line < view.rows ? line : -1
 }
 canvas.addEventListener('click', (event) => {
   const line = Math.floor(event.offsetY / screen.ch)
   const col = Math.floor(event.offsetX / screen.cw)
-  if (line === view.y - 1) { sort = col >= screen.cols - 7 ? 1 : col >= screen.cols - 13 ? 0 : 2; draw() }
-  else if (view.list[rowAt(event)]) select(rowAt(event))
+  if (line === view.y - 2 && col >= TREE && col < TREE + 4) toggle()
+  else if (line === view.y - 1) show({ sort: col >= screen.cols - 7 ? 'memory' : col >= screen.cols - 13 ? 'cpu' : at.tree || col >= NAME ? 'name' : 'pid' })
+  else if (page?.list[rowAt(event)]) select(page.top + rowAt(event))
 })
-canvas.addEventListener('mousemove', (event) => { canvas.title = view.list[rowAt(event)]?.row.name ?? '' })
+canvas.addEventListener('mousemove', (event) => {
+  const row = page?.list[rowAt(event)]
+  canvas.title = row ? [row.name, row.label].filter(Boolean).join('  ') : ''
+})
 canvas.addEventListener('wheel', (event) => {
-  if (view.list.length <= view.rows || rowAt(event) < 0) return
+  if (!page || page.total <= view.rows || rowAt(event) < 0) return
   event.preventDefault()
-  top += Math.sign(event.deltaY) * 3
-  draw()
+  scroll(Math.sign(event.deltaY) * 3)
 }, { passive: false })
 // Drawing at once can bring up the scrollbar, which resizes the body again inside the same
 // notification and logs a ResizeObserver loop error.
-new ResizeObserver(() => requestAnimationFrame(draw)).observe(document.body)
+new ResizeObserver(() => requestAnimationFrame(() => show())).observe(document.body)
 orca.on('theme', () => { screen.theme(); draw() })
 
 async function loop() {
@@ -226,7 +267,7 @@ async function loop() {
     if (document.hidden) return
     const started = performance.now()
     data = await orca.plugin.request('tick')
-    draw()
+    await show()
     // Where a reading is slow (PowerShell on Windows) it is taken less often.
     wait = Math.max(data.step, data.took * 5) - (performance.now() - started)
   } finally {

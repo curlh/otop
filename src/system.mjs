@@ -1,4 +1,4 @@
-// Machine readings that Node's os module does not give: network counters and the GPU.
+// Machine readings that Node's os module does not give: network counters, processes on macOS and the GPU.
 import { execFile, spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
@@ -34,6 +34,19 @@ export async function network() {
   return all
     .filter((i) => !/^lo\d*$/.test(i.name))
     .reduce((a, b) => (b.rx + b.tx > a.rx + a.tx ? b : a), { name: '-', rx: 0, tx: 0 })
+}
+
+/** Every process on macOS, in the form of linuxProcesses. */
+export async function macProcesses() {
+  const procs = new Map()
+  for (const line of (await run('ps', ['-axo', 'pid=,ppid=,rss=,time=,comm='])).split('\n')) {
+    const f = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d:.,]+)\s+(.*)/.exec(line)
+    if (!f) continue
+    const own = f[4].replace(',', '.').split(':').reduce((sum, part) => sum * 60 + +part, 0)
+    const name = f[5].split('/').pop()
+    procs.set(+f[1], { pid: +f[1], ppid: +f[2], start: name, name, own, memory: f[3] * 1024 })
+  }
+  return procs
 }
 
 const FIELDS = 'index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw'

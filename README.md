@@ -9,17 +9,17 @@ The layout, graphs and colours follow [btop](https://github.com/aristocratos/bto
   <img src="images/otop_light.png" alt="otop" width="360">
 </picture>
 
-It shows CPU, memory, network and NVIDIA GPUs of the machine Orca runs on, then the CPU and memory of Orca itself and of each workspace, with its chats and terminals. Process CPU is percent of one core, as in top, so it can pass 100.
+It shows CPU, memory, network and NVIDIA GPUs of the machine Orca runs on, then all processes of that machine. A process started from an Orca chat or terminal also shows its chat or workspace. Process CPU is percent of the whole machine, as in btop: on 48 cores, one busy core is 2.1.
 
 ```sh
 orca plugin install curlh/otop
 ```
 
-`↑` `↓` `PgUp` `PgDn` `Home` `End` move in the list, `←` `→` change the sorting.
+`↑` `↓` `PgUp` `PgDn` `Home` `End` move in the list, `←` `→` change the sorting, `e` switches to the tree of Orca, its workspaces, chats and terminals, and back.
 
-The plugin runs its own code with your user account. On Linux it reads the process list in `/proc`, and the environment of your own processes only to find the Orca session id that tells which chat a process belongs to. Nothing is sampled while the panel is closed.
+The plugin runs its own code with your user account. It lists the processes of all users by name and never shows their command lines. On Linux it reads the process list in `/proc`, the command lines of Orca's own processes to tell them apart, and the environment of your own processes only to find the Orca session id that tells which chat a process belongs to. Nothing is sampled while the panel is closed.
 
-Only Linux has been tested. macOS and Windows are untested; there, process CPU is the number Orca reports.
+Only Linux has been tested. macOS and Windows are untested; there, process CPU in the tree comes from Orca. On macOS the list comes from `ps` and has no chat names. Windows has only the tree.
 
 ## License
 

@@ -1,7 +1,7 @@
 import os from 'node:os'
 import path from 'node:path'
-import { cpuSeconds } from './linux.mjs'
-import { gpus, network, run, stopGpus } from './system.mjs'
+import { byOwner, linuxProcesses } from './linux.mjs'
+import { gpus, macProcesses, network, run, stopGpus } from './system.mjs'
 
 const STEP = 1000 // ms between samples
 const KEEP = 400 // samples of history
@@ -17,6 +17,7 @@ const cli = async (...args) =>
 export function createSampler({ mainPid }) {
   let previous = null
   let answer = null
+  let lists = null
   let pending = null
   let idle = null
   let titles = new Map()
@@ -37,8 +38,9 @@ export function createSampler({ mainPid }) {
       titles = new Map(sessions.map((s) => [s.sessionId, `terminal ${s.pid}`]))
       for (const t of terminals) if (t.title) titles.set(t.ptyId, t.title)
     }
+    const procs = linux ? linuxProcesses() : process.platform === 'darwin' ? await macProcesses() : null
     const used = linux
-      ? cpuSeconds({
+      ? byOwner(procs, {
           chats: new Set(spaces.flatMap((w) => w.chats ?? []).map((c) => c.agentSessionId)),
           terminals: new Map(sessions.map((s) => [s.pid, s.sessionId])),
           mainPid,
@@ -46,7 +48,7 @@ export function createSampler({ mainPid }) {
         })
       : null
     const self = process.cpuUsage()
-    return { at: performance.now(), orca, spaces, net, used, self: (self.user + self.system) / 1e6, cores: os.cpus() }
+    return { at: performance.now(), orca, spaces, net, procs, used, self: (self.user + self.system) / 1e6, cores: os.cpus() }
   }
 
   async function sample() {
@@ -82,31 +84,50 @@ export function createSampler({ mainPid }) {
     push(history.tx, up, times)
     cards.forEach((card, i) => push((history.gpu[i] ??= []), card.util, times))
 
-    const groups = processes(now, seconds)
+    const share = (used) => Math.min(100, (100 * Math.max(0, used)) / (seconds * cores.length))
+    const groups = workspaces(now, share)
     const alive = new Map()
     for (const row of groups.flatMap((g) => [g, ...g.children])) {
       row.spark = [...(sparks.get(row.id) ?? []), row.cpu].slice(-10)
       alive.set(row.id, row.spark)
     }
     sparks = alive
+    lists = { groups, procs: now.procs && processes(now, share) }
     previous = now
     answer = {
       model: now.cores[0].model, load: os.loadavg(), uptime: os.uptime(),
       cpu, cores, memory: { total, available },
       net: { ...now.net, down, up },
-      gpus: cards, groups, history, step: STEP, took: now.at - reading
+      gpus: cards, history, step: STEP, took: now.at - reading
     }
     return answer
   }
 
-  /** CPU here is always percent of one core, as in top. */
-  function processes(now, seconds) {
+  /**
+   * One row per process of the machine. `share` turns CPU seconds used since the last sample into
+   * percent of the whole machine, as in btop; every row here and below is in that unit.
+   */
+  function processes(now, share) {
+    const labels = new Map(now.spaces.flatMap((w) => [
+      ...(w.chats ?? []).map((c) => [c.agentSessionId, c.name || c.agent]),
+      ...w.sessions.map((s) => [s.sessionId, spaceName(w)])
+    ]))
+    return [...now.procs.values()].map((p) => {
+      const old = previous.procs.get(p.pid)
+      const before = old?.start === p.start ? old : null
+      const cpu = share(p.own - (before?.own ?? 0))
+      p.spark = [...(before?.spark ?? []), cpu].slice(-10)
+      return { id: p.pid, name: p.name, label: labels.get(p.owner) ?? null, cpu, memory: p.memory, spark: p.spark }
+    })
+  }
+
+  function workspaces(now, share) {
     const live = (owner, reported) => {
       if (!linux) return reported
       const before = previous.used.seconds.get(owner)
       const after = now.used.seconds.get(owner)
       if (after === undefined) return 0
-      return before === undefined ? null : (100 * Math.max(0, after - before)) / seconds
+      return before === undefined ? null : share(after - before)
     }
     const row = (id, name, cpu, memory) => ({ id, name, cpu, memory })
     const group = (id, name, children) => ({
@@ -115,39 +136,69 @@ export function createSampler({ mainPid }) {
       memory: children.reduce((sum, c) => sum + c.memory, 0)
     })
 
-    // Electron reports percent of the whole machine, while `ps` reports percent of one core.
-    // Orca's `other` adds the two up, so off Linux it has no CPU number.
+    // Electron reports percent of the whole machine, while `ps` reports percent of one core (`whole`
+    // converts it). Orca's `other` adds the two up, so off Linux it has no CPU number.
     const { app, browserProcesses: browser } = now.orca
-    const whole = now.orca.host.cpuCoreCount
+    const whole = (cpu) => cpu / now.cores.length
     const memory = (owner, reported) => now.used?.memory.get(owner) ?? reported
     const own = [
-      row('main', 'main', live('main', app.main.cpu * whole), memory('main', app.main.memory)),
-      row('renderer', 'renderer', live('renderer', app.renderer.cpu * whole), memory('renderer', app.renderer.memory)),
+      row('main', 'main', live('main', app.main.cpu), memory('main', app.main.memory)),
+      row('renderer', 'renderer', live('renderer', app.renderer.cpu), memory('renderer', app.renderer.memory)),
       row('other', 'other', live('other', null), memory('other', app.other.memory)),
-      row('self', 'otop', live('self', (100 * (now.self - previous.self)) / seconds), memory('self', process.memoryUsage().rss))
+      row('self', 'otop', live('self', share(now.self - previous.self)), memory('self', process.memoryUsage().rss))
     ]
-    if (browser) own.push(row('browser', 'browser tabs', live('browser', browser.cpu * whole), memory('browser', browser.memory)))
+    if (browser) own.push(row('browser', 'browser tabs', live('browser', browser.cpu), memory('browser', browser.memory)))
     if (now.used?.seconds.has('plugins')) own.push(row('plugins', 'other plugins', live('plugins'), memory('plugins')))
 
     return [
       group('orca', 'Orca', own),
-      ...now.spaces.map((w) => {
-        const name = w.repoName && w.repoName !== w.worktreeName ? `${w.repoName}/${w.worktreeName}` : w.worktreeName ?? w.name
-        return group(w.worktreeId ?? w.teammateId, name, [
-          ...(w.chats ?? []).map((c) => row(c.agentSessionId, c.name || c.agent, live(c.agentSessionId, c.cpu), c.memory)),
-          ...w.sessions.map((s) => row(s.sessionId, titles.get(s.sessionId), live(s.sessionId, s.cpu), s.memory))
-        ])
-      })
+      ...now.spaces.map((w) => group(w.worktreeId ?? w.teammateId, spaceName(w), [
+        ...(w.chats ?? []).map((c) => row(c.agentSessionId, c.name || c.agent, live(c.agentSessionId, whole(c.cpu)), c.memory)),
+        ...w.sessions.map((s) => row(s.sessionId, titles.get(s.sessionId), live(s.sessionId, whole(s.cpu)), s.memory))
+      ]))
     ]
   }
 
+  /**
+   * The rows the panel has room for. With `id` the selection stays on that row wherever it has moved,
+   * and the view goes with it if it was in view; without, the row at `index` becomes selected.
+   */
+  function page({ tree, sort, rows, top, index, id }) {
+    const both = Boolean(lists.procs)
+    tree ||= !both
+    const order = (a, b) => (sort === 'name' ? byName(a.name, b.name) : sort === 'pid' ? b.id - a.id : (b[sort] ?? -1) - (a[sort] ?? -1))
+    const list = tree
+      ? [...lists.groups].sort(order).flatMap(({ children, ...group }) => [
+          { ...group, lead: '' },
+          ...[...children].sort(order).map((row, i) => ({ ...row, lead: i < children.length - 1 ? '├─ ' : '└─ ' }))
+        ])
+      : lists.procs.sort(order)
+    if (id != null) {
+      const found = list.findIndex((row) => row.id === id)
+      if (found >= 0 && index >= top && index < top + rows) top += found - index
+      index = found
+    } else if (index >= 0) {
+      index = Math.min(index, list.length - 1)
+      top = Math.max(index - rows + 1, Math.min(top, index))
+    }
+    top = Math.max(0, Math.min(top, list.length - rows))
+    // Null, not undefined: Orca refuses an answer that is not plain JSON.
+    return { both, tree, sort, top, index, id: list[index]?.id ?? null, total: list.length, list: list.slice(top, top + rows) }
+  }
+
+  /** Sampling happens only here, when a visible panel asks. */
+  function tick() {
+    clearTimeout(idle)
+    idle = setTimeout(stopGpus, GAP)
+    if (answer && performance.now() - previous.at < STEP / 2) return answer
+    return (pending ??= sample().finally(() => { pending = null }))
+  }
+
   return {
-    /** Sampling happens only here, when a visible panel asks. */
-    tick() {
-      clearTimeout(idle)
-      idle = setTimeout(stopGpus, GAP)
-      if (answer && performance.now() - previous.at < STEP / 2) return answer
-      return (pending ??= sample().finally(() => { pending = null }))
+    tick,
+    async rows(ask) {
+      if (!lists) await tick()
+      return page(ask)
     },
     stop() {
       clearTimeout(idle)
@@ -156,11 +207,16 @@ export function createSampler({ mainPid }) {
   }
 }
 
+const byName = new Intl.Collator().compare // localeCompare took 15 ms on 600 names
+const spaceName = (w) =>
+  w.repoName && w.repoName !== w.worktreeName ? `${w.repoName}/${w.worktreeName}` : w.worktreeName ?? w.name
+
 let sampler = null
 
 export default function activate(orca) {
   sampler = createSampler({ mainPid: process.ppid })
   orca.panels.handle('tick', () => sampler.tick())
+  orca.panels.handle('rows', (ask) => sampler.rows(ask))
 }
 
 export function deactivate() {

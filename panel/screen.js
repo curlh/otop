@@ -6,6 +6,7 @@ const FONT = 11
 // Colours from btop's default theme, Copyright 2021 Aristocratos, Apache-2.0.
 // https://github.com/aristocratos/btop
 const COLORS = {
+  key: '#b54040',
   cpu_box: '#556d59', mem_box: '#6c6c4b', net_box: '#5c588d', proc_box: '#805252',
   cpu: ['#77ca9b', '#cbc06c', '#dc4c4c'],
   download: ['#291f75', '#4f43a3', '#b0a9de'],
@@ -50,9 +51,6 @@ export class Screen {
     ctx.font = `${FONT}px ${getComputedStyle(document.documentElement).getPropertyValue('--orca-font-mono') || 'monospace'}`
     return ctx.measureText('M').width
   }
-  static columns(canvas) {
-    return Math.floor(document.body.clientWidth / Screen.cellWidth(canvas.getContext('2d')))
-  }
 
   constructor(canvas) {
     this.canvas = canvas
@@ -77,11 +75,13 @@ export class Screen {
   color(name) { return this.css(rgb(COLORS[name])) }
   at(name, value) { return this.css(gradient(COLORS[name], value)) }
 
-  begin(minRows) {
-    const { canvas, ctx, ch } = this
-    this.cw = Screen.cellWidth(ctx)
+  measure() {
+    this.cw = Screen.cellWidth(this.ctx)
     this.cols = Math.floor(document.body.clientWidth / this.cw)
-    this.rows = Math.max(minRows, Math.floor(innerHeight / ch))
+  }
+
+  begin() {
+    const { canvas, ctx, ch } = this
     const ratio = devicePixelRatio
     const [w, h] = [Math.round(document.body.clientWidth * ratio), Math.round(this.rows * ch * ratio)]
     if (canvas.width !== w || canvas.height !== h) {
