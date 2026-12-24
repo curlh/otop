@@ -9,8 +9,10 @@ const GAP = 15000 // no request for this long: the panel was hidden
 
 const linux = process.platform === 'linux'
 const cliName = { linux: 'orca-ide', win32: 'orca.exe' }[process.platform] ?? 'orca'
+// ORCA_APP_RESOURCES_PATH exists only when Orca starts plugins with its Bun runtime; under Electron
+// it was undefined, every sample failed and the panel stayed blank.
 const cli = async (...args) =>
-  JSON.parse(await run(path.join(process.env.ORCA_APP_RESOURCES_PATH, 'bin', cliName), [...args, '--json'])).result
+  JSON.parse(await run(path.join(process.env.ORCA_APP_RESOURCES_PATH ?? process.resourcesPath, 'bin', cliName), [...args, '--json'])).result
 
 export function createSampler({ mainPid }) {
   let previous = null

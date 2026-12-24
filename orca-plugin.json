@@ -3,11 +3,11 @@
   "execution": "trusted-worker",
   "id": "otop",
   "name": "otop",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Performance monitor in the style of btop: CPU, memory, network and GPU of this machine, and the CPU and memory of each Orca workspace, chat and terminal.",
   "icon": "images/icon.png",
   "cover": { "path": "images/cover.png", "alt": "The otop panel in the dark and the light theme: CPU, memory and the process list" },
-  "engines": { "orca": ">=1.4.321" },
+  "engines": { "orca": ">=1.4.314" },
   "pluginApi": 1,
   "main": "src/worker.mjs",
   "contributes": {
